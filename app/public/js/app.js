@@ -1,0 +1,129 @@
+import { apiRequest } from './api.js';
+import { closeModal, escapeHtml, showToast } from './utils.js';
+import { renderDashboard } from './views/dashboardView.js';
+import { renderLegajos } from './views/legajosView.js';
+import { renderNuevoLegajo } from './views/nuevoLegajoView.js';
+import { renderLegajoDetalle } from './views/legajoDetalleView.js';
+import {
+  renderCategorias,
+  renderDestinatarios,
+  renderMiPerfil,
+  renderProveedores,
+  renderUsuarios
+} from './views/adminViews.js';
+
+let currentUser = null;
+
+const PAGE_TITLES = {
+  dashboard: 'Dashboard',
+  legajos: 'Legajos',
+  'nuevo-legajo': 'Nuevo Legajo',
+  'legajo-detalle': 'Detalle de Legajo',
+  proveedores: 'Proveedores',
+  categorias: 'Categorías de Documentos',
+  destinatarios: 'Destinatarios de Correo',
+  usuarios: 'Usuarios',
+  'mi-perfil': 'Mi Perfil'
+};
+
+function closeSidebar() {
+  document.getElementById('sidebar').classList.remove('open');
+  document.getElementById('sidebarOverlay').classList.add('hidden');
+}
+
+async function navigate(view, params = {}) {
+  closeSidebar();
+
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    const activeView = view === 'legajo-detalle' ? 'legajos' : view;
+    btn.classList.toggle('active', btn.dataset.view === activeView);
+  });
+
+  document.getElementById('pageTitle').textContent = PAGE_TITLES[view] || 'Legajos Operaciones';
+  const main = document.getElementById('mainContent');
+
+  try {
+    if (view === 'dashboard') {
+      await renderDashboard(main, { navigate, user: currentUser });
+    } else if (view === 'legajos') {
+      await renderLegajos(main, { navigate, user: currentUser });
+    } else if (view === 'nuevo-legajo') {
+      await renderNuevoLegajo(main, { navigate, user: currentUser });
+    } else if (view === 'legajo-detalle') {
+      await renderLegajoDetalle(main, { legajoId: params.legajoId, navigate, user: currentUser });
+    } else if (view === 'proveedores') {
+      await renderProveedores(main, { user: currentUser });
+    } else if (view === 'categorias') {
+      await renderCategorias(main);
+    } else if (view === 'destinatarios') {
+      await renderDestinatarios(main);
+    } else if (view === 'usuarios') {
+      await renderUsuarios(main);
+    } else if (view === 'mi-perfil') {
+      await renderMiPerfil(main, {
+        user: currentUser,
+        onUserUpdated: (updated) => {
+          currentUser = updated;
+          document.getElementById('userName').textContent = updated.nombre;
+        }
+      });
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+    main.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function bootstrap() {
+  try {
+    const me = await apiRequest('/api/auth/me');
+    currentUser = me.user;
+  } catch {
+    return;
+  }
+
+  document.getElementById('userName').textContent = currentUser.nombre;
+  const roleBadge = document.getElementById('userRoleBadge');
+  roleBadge.textContent = currentUser.rol.toUpperCase();
+
+  if (currentUser.rol === 'admin' || currentUser.rol === 'digitador') {
+    document.querySelectorAll('.role-writer').forEach((el) => el.classList.remove('hidden'));
+  }
+  if (currentUser.rol === 'admin') {
+    document.querySelectorAll('.role-admin').forEach((el) => el.classList.remove('hidden'));
+  }
+
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.addEventListener('click', () => navigate(btn.dataset.view));
+  });
+
+  const appShell = document.querySelector('.app-shell');
+  if (localStorage.getItem('sidebarCollapsed') === '1' && window.innerWidth > 768) {
+    appShell.classList.add('sidebar-collapsed');
+  }
+
+  document.getElementById('menuToggleBtn').addEventListener('click', () => {
+    if (window.innerWidth <= 768) {
+      document.getElementById('sidebar').classList.add('open');
+      document.getElementById('sidebarOverlay').classList.remove('hidden');
+    } else {
+      const collapsed = appShell.classList.toggle('sidebar-collapsed');
+      localStorage.setItem('sidebarCollapsed', collapsed ? '1' : '0');
+    }
+  });
+
+  document.getElementById('sidebarOverlay').addEventListener('click', closeSidebar);
+  document.getElementById('modalCloseBtn').addEventListener('click', closeModal);
+  document.getElementById('modalBackdrop').addEventListener('click', (e) => {
+    if (e.target.id === 'modalBackdrop') closeModal();
+  });
+
+  document.getElementById('logoutBtn').addEventListener('click', async () => {
+    await apiRequest('/api/auth/logout', { method: 'POST' });
+    window.location.href = '/login.html';
+  });
+
+  await navigate('dashboard');
+}
+
+bootstrap();

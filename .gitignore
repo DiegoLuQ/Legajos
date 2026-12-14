@@ -1,0 +1,24 @@
+# Variables de entorno y credenciales (mantener .env.example)
+.env
+.env.*
+!.env.example
+
+# Dependencias Node.js
+node_modules/
+app/node_modules/
+
+# Archivos subidos y consolidados en runtime
+storage/
+
+# Logs y temporales
+*.log
+npm-debug.log*
+*.tmp
+*.bak
+
+# Sistema operativo e IDE
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
