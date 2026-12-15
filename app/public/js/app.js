@@ -13,6 +13,49 @@ import {
 } from './views/adminViews.js';
 
 let currentUser = null;
+let currentViewName = 'dashboard';
+const notifiedJobIds = new Set();
+let jobPollTimer = null;
+
+async function syncBackgroundJobs() {
+  try {
+    const res = await apiRequest('/api/jobs');
+    const jobs = res.data || [];
+    const processing = jobs.filter((j) => j.status === 'processing');
+
+    const pill = document.getElementById('bgJobsPill');
+    if (pill) {
+      if (processing.length > 0) {
+        pill.textContent = `Procesando ${processing.length} tarea(s)...`;
+        pill.classList.remove('hidden');
+      } else {
+        pill.classList.add('hidden');
+      }
+    }
+
+    for (const job of jobs) {
+      if ((job.status === 'done' || job.status === 'error') && !notifiedJobIds.has(job.id)) {
+        notifiedJobIds.add(job.id);
+        showToast(job.message || 'Tarea finalizada.', job.status === 'done' ? 'success' : 'error');
+        window.dispatchEvent(new CustomEvent('legajo-job-finished', { detail: job }));
+      }
+    }
+
+    clearTimeout(jobPollTimer);
+    if (processing.length > 0) {
+      jobPollTimer = setTimeout(syncBackgroundJobs, 2000);
+    }
+  } catch {
+    // ignore transient poll errors
+  }
+}
+
+window.trackBackgroundJob = () => {
+  clearTimeout(jobPollTimer);
+  syncBackgroundJobs();
+};
+
+window.getCurrentViewName = () => currentViewName;
 
 const PAGE_TITLES = {
   dashboard: 'Dashboard',
@@ -33,6 +76,7 @@ function closeSidebar() {
 
 async function navigate(view, params = {}) {
   closeSidebar();
+  currentViewName = view;
 
   document.querySelectorAll('.nav-item').forEach((btn) => {
     const activeView = view === 'legajo-detalle' ? 'legajos' : view;
@@ -124,6 +168,7 @@ async function bootstrap() {
   });
 
   await navigate('dashboard');
+  syncBackgroundJobs();
 }
 
 bootstrap();

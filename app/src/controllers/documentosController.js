@@ -13,6 +13,7 @@ const {
 } = require('../services/storageService');
 const { processImageToWebpAndPdf } = require('../services/imageService');
 const { optimizePdf, processWithConcurrency } = require('../services/pdfService');
+const { createJob, runBackgroundJob } = require('../services/jobQueueService');
 
 function parseCategoriasInput(raw) {
   if (Array.isArray(raw)) return raw.map((v) => Number.parseInt(v, 10));
@@ -81,95 +82,111 @@ async function uploadDocumentos(req, res, next) {
     }
 
     const { docsDir } = await ensureLegajoDirs(legajoId);
+    const hasExistingConsolidado = Boolean(legajoRows[0].archivo_consolidado_ruta);
+    const userId = req.user.id;
 
-    const [maxOrderRows] = await pool.execute(
-      'SELECT COALESCE(MAX(orden), 0) AS max_orden FROM documentos WHERE legajo_id = ?',
-      [legajoId]
-    );
-    let nextOrder = Number(maxOrderRows[0].max_orden || 0);
-
-    const processedItems = await processWithConcurrency(prepared, 2, async (item, idx) => {
-      const cleanOriginal = sanitizeFilename(item.file.originalname);
-      const ext = path.extname(cleanOriginal);
-      const nameNoExt = cleanOriginal.slice(0, cleanOriginal.length - ext.length);
-      const basePrefixedName = `${item.categoria.prefijo}_${Date.now()}_${idx + 1}_${nameNoExt}`;
-
-      if (item.detectedType === 'imagen') {
-        const result = await processImageToWebpAndPdf(item.file.path, docsDir, basePrefixedName);
-        return {
-          ...item,
-          cleanOriginal,
-          nombrePrefijado: `${basePrefixedName}.webp`,
-          rutaArchivoOptimizado: toRelativeStoragePath(result.webpPath),
-          rutaPdfParaUnion: toRelativeStoragePath(result.pdfPath),
-          pesoOriginal: item.file.size,
-          pesoOptimizado: result.optimizedBytes
-        };
-      }
-
-      const result = await optimizePdf(item.file.path, docsDir, basePrefixedName);
-      return {
-        ...item,
-        cleanOriginal,
-        nombrePrefijado: `${basePrefixedName}.pdf`,
-        rutaArchivoOptimizado: toRelativeStoragePath(result.pdfPath),
-        rutaPdfParaUnion: toRelativeStoragePath(result.pdfPath),
-        pesoOriginal: item.file.size,
-        pesoOptimizado: result.optimizedBytes
-      };
+    const job = createJob({
+      userId,
+      legajoId,
+      type: 'documentos',
+      description: `Optimizando ${prepared.length} archivo(s) en Legajo #${legajoId}`
     });
 
-    const conn = await pool.getConnection();
-    const inserted = [];
-    try {
-      await conn.beginTransaction();
-      for (const item of processedItems) {
-        nextOrder += 1;
-        const [result] = await conn.execute(
-          `INSERT INTO documentos
-            (legajo_id, categoria_id, nombre_original, nombre_archivo_prefijado, tipo_original,
-             ruta_archivo_optimizado, ruta_pdf_para_union, peso_original_bytes, peso_optimizado_bytes,
-             orden, subido_por)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            legajoId,
-            item.categoria.id,
-            item.cleanOriginal,
-            item.nombrePrefijado,
-            item.detectedType,
-            item.rutaArchivoOptimizado,
-            item.rutaPdfParaUnion,
-            item.pesoOriginal,
-            item.pesoOptimizado,
-            nextOrder,
-            req.user.id
-          ]
+    runBackgroundJob(job, async () => {
+      try {
+        const [maxOrderRows] = await pool.execute(
+          'SELECT COALESCE(MAX(orden), 0) AS max_orden FROM documentos WHERE legajo_id = ?',
+          [legajoId]
         );
-        inserted.push({ id: result.insertId, nombre: item.nombrePrefijado });
+        let nextOrder = Number(maxOrderRows[0].max_orden || 0);
+
+        const processedItems = await processWithConcurrency(prepared, 2, async (item, idx) => {
+          const cleanOriginal = sanitizeFilename(item.file.originalname);
+          const ext = path.extname(cleanOriginal);
+          const nameNoExt = cleanOriginal.slice(0, cleanOriginal.length - ext.length);
+          const basePrefixedName = `${item.categoria.prefijo}_${Date.now()}_${idx + 1}_${nameNoExt}`;
+
+          if (item.detectedType === 'imagen') {
+            const result = await processImageToWebpAndPdf(item.file.path, docsDir, basePrefixedName);
+            return {
+              ...item,
+              cleanOriginal,
+              nombrePrefijado: `${basePrefixedName}.webp`,
+              rutaArchivoOptimizado: toRelativeStoragePath(result.webpPath),
+              rutaPdfParaUnion: toRelativeStoragePath(result.pdfPath),
+              pesoOriginal: item.file.size,
+              pesoOptimizado: result.optimizedBytes
+            };
+          }
+
+          const result = await optimizePdf(item.file.path, docsDir, basePrefixedName);
+          return {
+            ...item,
+            cleanOriginal,
+            nombrePrefijado: `${basePrefixedName}.pdf`,
+            rutaArchivoOptimizado: toRelativeStoragePath(result.pdfPath),
+            rutaPdfParaUnion: toRelativeStoragePath(result.pdfPath),
+            pesoOriginal: item.file.size,
+            pesoOptimizado: result.optimizedBytes
+          };
+        });
+
+        const conn = await pool.getConnection();
+        try {
+          await conn.beginTransaction();
+          for (const item of processedItems) {
+            nextOrder += 1;
+            await conn.execute(
+              `INSERT INTO documentos
+                (legajo_id, categoria_id, nombre_original, nombre_archivo_prefijado, tipo_original,
+                 ruta_archivo_optimizado, ruta_pdf_para_union, peso_original_bytes, peso_optimizado_bytes,
+                 orden, subido_por)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                legajoId,
+                item.categoria.id,
+                item.cleanOriginal,
+                item.nombrePrefijado,
+                item.detectedType,
+                item.rutaArchivoOptimizado,
+                item.rutaPdfParaUnion,
+                item.pesoOriginal,
+                item.pesoOptimizado,
+                nextOrder,
+                userId
+              ]
+            );
+          }
+
+          await conn.execute(
+            `UPDATE legajos
+             SET estado = 'pendiente',
+                 consolidado_desactualizado = IF(?, TRUE, consolidado_desactualizado)
+             WHERE id = ?`,
+            [hasExistingConsolidado, legajoId]
+          );
+
+          await conn.commit();
+        } catch (txErr) {
+          await conn.rollback();
+          throw txErr;
+        } finally {
+          conn.release();
+        }
+
+        return `${processedItems.length} archivo(s) optimizados y guardados en Legajo #${legajoId}.`;
+      } finally {
+        await Promise.all(files.map((f) => fsPromises.unlink(f.path).catch(() => {})));
       }
+    });
 
-      const markOutdated = Boolean(legajoRows[0].archivo_consolidado_ruta);
-      await conn.execute(
-        `UPDATE legajos
-         SET estado = 'pendiente',
-             consolidado_desactualizado = IF(?, TRUE, consolidado_desactualizado)
-         WHERE id = ?`,
-        [markOutdated, legajoId]
-      );
-
-      await conn.commit();
-    } catch (txErr) {
-      await conn.rollback();
-      throw txErr;
-    } finally {
-      conn.release();
-    }
-
-    return res.status(201).json({ data: inserted });
+    return res.status(202).json({
+      job,
+      message: 'Archivos recibidos. Optimizando en segundo plano...'
+    });
   } catch (err) {
-    return next(err);
-  } finally {
     await Promise.all(files.map((f) => fsPromises.unlink(f.path).catch(() => {})));
+    return next(err);
   }
 }
 

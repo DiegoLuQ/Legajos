@@ -44,18 +44,24 @@ async function optimizePdf(inputPath, docsDir, basePrefixedName) {
   let bestSize = originalStat.size;
 
   try {
-    try {
-      const ebookSize = await runGhostscript(inputPath, tmpEbook, '/ebook');
-      if (ebookSize > 0 && ebookSize < bestSize) {
-        bestPath = tmpEbook;
-        bestSize = ebookSize;
+    const skipEbook = originalStat.size > 12 * 1024 * 1024;
+
+    if (!skipEbook) {
+      try {
+        const ebookSize = await runGhostscript(inputPath, tmpEbook, '/ebook');
+        if (ebookSize > 0 && ebookSize < bestSize) {
+          bestPath = tmpEbook;
+          bestSize = ebookSize;
+        }
+      } catch (err) {
+        console.warn(`[PDF] Ghostscript /ebook falló (${err.code || err.message}).`);
       }
-    } catch (err) {
-      console.warn(`[PDF] Ghostscript /ebook falló (${err.code || err.message}).`);
     }
 
     const needsStrongerCompression =
-      bestSize > 10 * 1024 * 1024 || (!bestPath && originalStat.size > 5 * 1024 * 1024);
+      skipEbook ||
+      bestSize > 10 * 1024 * 1024 ||
+      (!bestPath && originalStat.size > 5 * 1024 * 1024);
 
     if (needsStrongerCompression) {
       try {

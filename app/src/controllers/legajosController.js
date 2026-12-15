@@ -12,6 +12,7 @@ const {
   deleteLegajoDirectory
 } = require('../services/storageService');
 const { mergePdfs } = require('../services/pdfService');
+const { hasActiveDocJobForLegajo } = require('../services/jobQueueService');
 
 const VALID_ESTADOS = new Set(['pendiente', 'completo']);
 
@@ -317,6 +318,12 @@ async function deleteLegajo(req, res, next) {
 async function consolidateLegajo(req, res, next) {
   try {
     const id = Number.parseInt(req.params.id, 10);
+    if (hasActiveDocJobForLegajo(id)) {
+      throw new AppError(
+        'Hay documentos optimizándose en segundo plano para este legajo. Espera unos segundos a que finalicen.',
+        409
+      );
+    }
     const ordenIds = Array.isArray(req.body.ordenIds)
       ? req.body.ordenIds.map((v) => Number.parseInt(v, 10)).filter(Boolean)
       : [];

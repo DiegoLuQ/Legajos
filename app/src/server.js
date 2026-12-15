@@ -7,6 +7,7 @@ const env = require('./config/env');
 const { runMigrations } = require('./config/migrations');
 const { seedAdminUser } = require('./config/seed');
 const { ensureBaseStorage } = require('./services/storageService');
+const { getJobsForUser } = require('./services/jobQueueService');
 const { errorHandler } = require('./middlewares/errorHandler');
 const authenticate = require('./middlewares/auth');
 const requireRole = require('./middlewares/roles');
@@ -61,6 +62,10 @@ app.get(
   requireRole('admin', 'digitador'),
   destinatariosController.listActiveDestinatarios
 );
+
+app.get('/api/jobs', authenticate, (req, res) => {
+  res.json({ data: getJobsForUser(req.user.id) });
+});
 
 app.get('/api/health', (req, res) => {
   res.json({ ok: true });

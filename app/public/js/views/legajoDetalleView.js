@@ -31,6 +31,22 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
   const canWrite = user.rol === 'admin' || user.rol === 'digitador';
   container.innerHTML = '<div class="loading-box">Cargando legajo...</div>';
 
+  if (window.__legajoJobListener) {
+    window.removeEventListener('legajo-job-finished', window.__legajoJobListener);
+  }
+  window.__legajoJobListener = (e) => {
+    const job = e.detail;
+    if (
+      job &&
+      Number(job.legajoId) === Number(legajoId) &&
+      window.getCurrentViewName &&
+      window.getCurrentViewName() === 'legajo-detalle'
+    ) {
+      renderLegajoDetalle(container, { legajoId, navigate, user });
+    }
+  };
+  window.addEventListener('legajo-job-finished', window.__legajoJobListener);
+
   const [legajoRes, catRes, colegiosRes, provRes, enviosRes] = await Promise.all([
     apiRequest(`/api/legajos/${legajoId}`),
     apiRequest('/api/categorias?activas=1'),
@@ -476,12 +492,16 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
         }
         formData.append('categorias', JSON.stringify(cats));
 
-        await apiRequest(`/api/legajos/${legajo.id}/documentos`, {
+        const res = await apiRequest(`/api/legajos/${legajo.id}/documentos`, {
           method: 'POST',
           body: formData
         });
-        showToast('Archivos optimizados y guardados.', 'success');
-        renderLegajoDetalle(container, { legajoId, navigate, user });
+        uploadQueue = [];
+        renderQueue();
+        btn.disabled = false;
+        btn.textContent = 'Subir y Optimizar Archivos';
+        showToast(res.message || 'Optimizando archivos en segundo plano...', 'info');
+        if (window.trackBackgroundJob) window.trackBackgroundJob(res.job);
       } catch (err) {
         showToast(err.message, 'error');
         btn.disabled = false;
@@ -806,7 +826,7 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
       submitBtn.textContent = 'Enviando correo...';
 
       try {
-        await apiRequest(`/api/legajos/${legajo.id}/enviar-correo`, {
+        const res = await apiRequest(`/api/legajos/${legajo.id}/enviar-correo`, {
           method: 'POST',
           body: {
             tipo_envio: tipoSelect.value,
@@ -819,8 +839,8 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
           }
         });
         closeModal();
-        showToast('Correo enviado correctamente.', 'success');
-        renderLegajoDetalle(container, { legajoId, navigate, user });
+        showToast(res.message || 'Enviando correo en segundo plano...', 'info');
+        if (window.trackBackgroundJob) window.trackBackgroundJob(res.job);
       } catch (err) {
         errBox.textContent = err.message;
         errBox.classList.remove('hidden');

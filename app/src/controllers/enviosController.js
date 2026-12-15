@@ -8,8 +8,10 @@ const { AppError } = require('../middlewares/errorHandler');
 const { normalizeNull } = require('../utils/sanitize');
 const { buildLegajoNomenclatura, sanitizeMailSegment } = require('../utils/nomenclatura');
 const { resolveSafeStoragePath } = require('../services/storageService');
+const env = require('../config/env');
 const { mergePdfs } = require('../services/pdfService');
 const { sendLegajoMail } = require('../services/mailService');
+const { createJob, runBackgroundJob } = require('../services/jobQueueService');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const inFlightLegajos = new Set();
@@ -216,108 +218,121 @@ async function enviarCorreoLegajo(req, res, next) {
     const subject = customAsunto || defaultSubject;
 
     const stat = await fsPromises.stat(attachmentPath);
-
-    let mailResult;
-    try {
-      mailResult = await sendLegajoMail({
-        colegioPrefijo: legajo.colegio_prefijo,
-        to: toList,
-        cc: ccList,
-        subject,
-        bodyText: cuerpo,
-        attachmentPath,
-        attachmentFilename: filename
-      });
-    } catch (smtpErr) {
-      // Si fue error de validación previa (400 peso o config), no ensuciar con estado error de red, salvo fallo SMTP real
-      if (smtpErr instanceof AppError && smtpErr.statusCode === 400) {
-        throw smtpErr;
-      }
-
-      const errorDetail = sanitizeSmtpError(smtpErr);
-      await pool.execute(
-        `INSERT INTO legajo_envios
-          (legajo_id, usuario_id, tipo_envio, asunto, cuerpo, destinatarios_to, destinatarios_cc,
-           nombre_archivo_enviado, peso_bytes, estado, error_detalle)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'error', ?)`,
-        [
-          legajoId,
-          req.user.id,
-          tipoEnvio,
-          subject,
-          cuerpo,
-          JSON.stringify(toList),
-          ccList.length > 0 ? JSON.stringify(ccList) : null,
-          filename,
-          stat.size,
-          errorDetail
-        ]
+    const maxBytes = env.smtp.maxAttachmentMb * 1024 * 1024;
+    if (stat.size > maxBytes) {
+      const sizeMb = (stat.size / (1024 * 1024)).toFixed(2);
+      throw new AppError(
+        `El archivo adjunto pesa ${sizeMb} MB y supera el límite seguro de ${env.smtp.maxAttachmentMb} MB para Gmail Workspace.`,
+        400
       );
-
-      throw new AppError(`No se pudo enviar el correo vía SMTP: ${errorDetail}`, 502);
     }
 
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
+    const userId = req.user.id;
+    const job = createJob({
+      userId,
+      legajoId,
+      type: 'correo',
+      description: `Enviando correo del Legajo #${legajoId}`
+    });
 
-      const [envioRes] = await conn.execute(
-        `INSERT INTO legajo_envios
-          (legajo_id, usuario_id, tipo_envio, asunto, cuerpo, destinatarios_to, destinatarios_cc,
-           nombre_archivo_enviado, peso_bytes, estado, message_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'enviado', ?)`,
-        [
-          legajoId,
-          req.user.id,
-          tipoEnvio,
-          subject,
-          cuerpo,
-          JSON.stringify(toList),
-          ccList.length > 0 ? JSON.stringify(ccList) : null,
-          filename,
-          mailResult.sizeBytes,
-          mailResult.messageId
-        ]
-      );
-
-      const envioId = envioRes.insertId;
-      for (const doc of docsToSend) {
-        await conn.execute(
-          'INSERT INTO legajo_envio_documentos (envio_id, documento_id, nombre_documento) VALUES (?, ?, ?)',
-          [envioId, doc.id, doc.nombre_archivo_prefijado]
-        );
-      }
-
-      if (marcarCompleto) {
-        await conn.execute("UPDATE legajos SET estado = 'completo' WHERE id = ?", [legajoId]);
-      }
-
-      await conn.commit();
-
-      return res.json({
-        data: {
-          envio_id: envioId,
-          tipo_envio: tipoEnvio,
-          asunto: subject,
-          nombre_archivo_enviado: filename,
-          peso_bytes: mailResult.sizeBytes,
-          documentos_enviados: docsToSend.length,
-          marcar_completo: marcarCompleto
+    runBackgroundJob(job, async () => {
+      try {
+        let mailResult;
+        try {
+          mailResult = await sendLegajoMail({
+            colegioPrefijo: legajo.colegio_prefijo,
+            to: toList,
+            cc: ccList,
+            subject,
+            bodyText: cuerpo,
+            attachmentPath,
+            attachmentFilename: filename
+          });
+        } catch (smtpErr) {
+          const errorDetail = sanitizeSmtpError(smtpErr);
+          await pool.execute(
+            `INSERT INTO legajo_envios
+              (legajo_id, usuario_id, tipo_envio, asunto, cuerpo, destinatarios_to, destinatarios_cc,
+               nombre_archivo_enviado, peso_bytes, estado, error_detalle)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'error', ?)`,
+            [
+              legajoId,
+              userId,
+              tipoEnvio,
+              subject,
+              cuerpo,
+              JSON.stringify(toList),
+              ccList.length > 0 ? JSON.stringify(ccList) : null,
+              filename,
+              stat.size,
+              errorDetail
+            ]
+          );
+          throw new Error(`No se pudo enviar correo del Legajo #${legajoId}: ${errorDetail}`);
         }
-      });
-    } catch (txErr) {
-      await conn.rollback();
-      throw txErr;
-    } finally {
-      conn.release();
-    }
+
+        const conn = await pool.getConnection();
+        try {
+          await conn.beginTransaction();
+
+          const [envioRes] = await conn.execute(
+            `INSERT INTO legajo_envios
+              (legajo_id, usuario_id, tipo_envio, asunto, cuerpo, destinatarios_to, destinatarios_cc,
+               nombre_archivo_enviado, peso_bytes, estado, message_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'enviado', ?)`,
+            [
+              legajoId,
+              userId,
+              tipoEnvio,
+              subject,
+              cuerpo,
+              JSON.stringify(toList),
+              ccList.length > 0 ? JSON.stringify(ccList) : null,
+              filename,
+              mailResult.sizeBytes,
+              mailResult.messageId
+            ]
+          );
+
+          const envioId = envioRes.insertId;
+          for (const doc of docsToSend) {
+            await conn.execute(
+              'INSERT INTO legajo_envio_documentos (envio_id, documento_id, nombre_documento) VALUES (?, ?, ?)',
+              [envioId, doc.id, doc.nombre_archivo_prefijado]
+            );
+          }
+
+          if (marcarCompleto) {
+            await conn.execute("UPDATE legajos SET estado = 'completo' WHERE id = ?", [legajoId]);
+          }
+
+          await conn.commit();
+        } catch (txErr) {
+          await conn.rollback();
+          throw txErr;
+        } finally {
+          conn.release();
+        }
+
+        return `Correo enviado correctamente (${filename}).`;
+      } finally {
+        inFlightLegajos.delete(legajoId);
+        if (tempPartialPdfPath) {
+          await fsPromises.unlink(tempPartialPdfPath).catch(() => {});
+        }
+      }
+    });
+
+    return res.status(202).json({
+      job,
+      message: 'Correo encolado. Enviando en segundo plano...'
+    });
   } catch (err) {
-    return next(err);
-  } finally {
     inFlightLegajos.delete(legajoId);
     if (tempPartialPdfPath) {
       await fsPromises.unlink(tempPartialPdfPath).catch(() => {});
     }
+    return next(err);
   }
 }
 
