@@ -55,20 +55,167 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
     apiRequest(`/api/legajos/${legajoId}/envios`)
   ]);
 
-  const legajo = legajoRes.data;
-  const docs = legajo.documentos || [];
-  const enviosResumen = legajo.envios_resumen || {
+  let legajo = legajoRes.data;
+  let docs = legajo.documentos || [];
+  let enviosResumen = legajo.envios_resumen || {
     total_docs: docs.length,
     enviados_count: 0,
     pendientes_envio_count: docs.length,
     tiene_envios_previos: false
   };
-  const envios = enviosRes.data || [];
+  let envios = enviosRes.data || [];
   const categorias = catRes.data || [];
   const colegios = colegiosRes.data || [];
   const proveedores = provRes.data || [];
 
   let uploadQueue = [];
+
+  function renderDocsRowsHtml() {
+    if (docs.length === 0) {
+      return '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);">Aún no hay documentos en este legajo.</td></tr>';
+    }
+    return docs
+      .map(
+        (d, index) => `
+      <tr>
+        <td class="col-nowrap">#${index + 1}</td>
+        <td class="col-nowrap"><span class="badge badge-info">${escapeHtml(d.categoria_nombre)}</span></td>
+        <td style="min-width:200px;max-width:340px;overflow-wrap:anywhere;">
+          <div style="font-weight:600;">${escapeHtml(d.nombre_archivo_prefijado)}</div>
+          <small style="color:var(--text-muted);">Original: ${escapeHtml(d.nombre_original)}</small>
+        </td>
+        <td class="col-nowrap">${d.tipo_original === 'pdf' ? 'PDF' : 'Imagen (WebP)'}</td>
+        <td class="col-nowrap">${formatBytes(d.peso_original_bytes)} → <strong>${formatBytes(d.peso_optimizado_bytes)}</strong></td>
+        <td class="col-nowrap">
+          ${
+            d.enviado
+              ? `<span class="badge badge-completo" title="Enviado el ${escapeHtml(formatDateTime(d.ultimo_envio_at))}">Enviado</span>`
+              : '<span class="badge badge-pendiente">Sin enviar</span>'
+          }
+        </td>
+        <td class="actions-cell">
+          <button type="button" class="btn btn-outline btn-sm doc-preview-btn"
+            data-id="${d.id}"
+            data-type="${escapeHtml(d.tipo_original)}"
+            data-name="${escapeHtml(d.nombre_archivo_prefijado)}">Ver</button>
+          <a class="btn btn-outline btn-sm" href="/api/documentos/${d.id}/archivo?download=1">Descargar</a>
+          ${
+            canWrite
+              ? `<button type="button" class="btn btn-primary btn-sm doc-send-btn" data-id="${d.id}">Enviar</button>
+                 <button type="button" class="btn btn-danger btn-sm doc-del-btn" data-id="${d.id}" data-enviado="${d.enviado ? '1' : '0'}">Eliminar</button>`
+              : ''
+          }
+        </td>
+      </tr>`
+      )
+      .join('');
+  }
+
+  function renderEnviosRowsHtml() {
+    if (envios.length === 0) {
+      return '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);">Aún no se han realizado envíos por correo para este legajo.</td></tr>';
+    }
+    return envios
+      .map((ev) => {
+        const toArr = parseJsonList(ev.destinatarios_to);
+        const ccArr = parseJsonList(ev.destinatarios_cc);
+        const docNames = (ev.documentos || []).map((d) => d.nombre_documento).join(', ');
+        return `
+      <tr>
+        <td class="col-nowrap">${escapeHtml(formatDateTime(ev.created_at))}</td>
+        <td class="col-nowrap">${escapeHtml(ev.usuario_nombre)}</td>
+        <td class="col-nowrap">
+          <span class="badge ${ev.tipo_envio === 'completo' ? 'badge-info' : 'badge-warning'}">
+            ${ev.tipo_envio === 'parcial' ? 'Parcial' : ev.tipo_envio === 'individual' ? 'Individual' : 'Completo'}
+          </span>
+        </td>
+        <td style="min-width:220px;max-width:340px;overflow-wrap:anywhere;">
+          <div style="font-weight:600;">${escapeHtml(ev.asunto)}</div>
+          <small style="color:var(--text-muted);">${escapeHtml(ev.nombre_archivo_enviado)}</small>
+        </td>
+        <td style="min-width:180px;overflow-wrap:anywhere;">
+          <div><strong>Para:</strong> ${escapeHtml(toArr.join(', '))}</div>
+          ${ccArr.length > 0 ? `<small style="color:var(--text-muted);"><strong>CC:</strong> ${escapeHtml(ccArr.join(', '))}</small>` : ''}
+        </td>
+        <td class="col-nowrap" title="${escapeHtml(docNames)}">${(ev.documentos || []).length} doc(s)</td>
+        <td class="col-nowrap">${formatBytes(ev.peso_bytes)}</td>
+        <td class="col-nowrap">
+          ${
+            ev.estado === 'enviado'
+              ? '<span class="badge badge-completo">Enviado</span>'
+              : `<span class="badge badge-danger" style="background:var(--danger-soft);color:var(--danger);" title="${escapeHtml(ev.error_detalle || '')}">Error</span>`
+          }
+        </td>
+      </tr>`;
+      })
+      .join('');
+  }
+
+  async function refreshDynamicSections() {
+    try {
+      const [newLegRes, newEnvRes] = await Promise.all([
+        apiRequest(`/api/legajos/${legajoId}`),
+        apiRequest(`/api/legajos/${legajoId}/envios`)
+      ]);
+      legajo = newLegRes.data;
+      docs = legajo.documentos || [];
+      enviosResumen = legajo.envios_resumen || {
+        total_docs: docs.length,
+        enviados_count: 0,
+        pendientes_envio_count: docs.length,
+        tiene_envios_previos: false
+      };
+      envios = newEnvRes.data || [];
+
+      const estadoSel = document.getElementById('quickEstadoSelect');
+      if (estadoSel) estadoSel.value = legajo.estado;
+
+      const badgeEl = document.getElementById('enviosResumenBadge');
+      if (badgeEl) {
+        badgeEl.textContent = `Envíos: ${enviosResumen.enviados_count} enviados / ${enviosResumen.pendientes_envio_count} pendientes de envío`;
+      }
+
+      const reunirEl = document.getElementById('reunirAlert');
+      if (reunirEl) {
+        reunirEl.classList.toggle('hidden', !legajo.consolidado_desactualizado);
+      }
+
+      const docsTitle = document.getElementById('docsCountTitle');
+      if (docsTitle) docsTitle.textContent = `Documentos del Legajo (${docs.length})`;
+
+      const docsBtns = document.getElementById('docsActionButtons');
+      if (docsBtns && canWrite) {
+        docsBtns.classList.toggle('hidden', docs.length === 0);
+      }
+
+      const docsBody = document.getElementById('docsTableBody');
+      if (docsBody) docsBody.innerHTML = renderDocsRowsHtml();
+
+      const envTitle = document.getElementById('enviosCountTitle');
+      if (envTitle) envTitle.textContent = `Historial de Envíos (${envios.length})`;
+
+      const envBody = document.getElementById('enviosTableBody');
+      if (envBody) envBody.innerHTML = renderEnviosRowsHtml();
+    } catch {
+      // ignore transient refresh error
+    }
+  }
+
+  if (window.__legajoJobListener) {
+    window.removeEventListener('legajo-job-finished', window.__legajoJobListener);
+  }
+  window.__legajoJobListener = (e) => {
+    const job = e.detail;
+    if (
+      job &&
+      Number(job.legajoId) === Number(legajoId) &&
+      window.getCurrentViewName &&
+      window.getCurrentViewName() === 'legajo-detalle'
+    ) {
+      refreshDynamicSections();
+    }
+  };
+  window.addEventListener('legajo-job-finished', window.__legajoJobListener);
 
   container.innerHTML = `
     <div class="card">
@@ -84,7 +231,7 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
             Fecha: <strong>${formatDate(legajo.fecha)}</strong>
           </div>
           <div style="margin-top:0.35rem;font-size:0.86rem;">
-            <span class="badge badge-info">
+            <span id="enviosResumenBadge" class="badge badge-info">
               Envíos: ${enviosResumen.enviados_count} enviados / ${enviosResumen.pendientes_envio_count} pendientes de envío
             </span>
           </div>
@@ -110,11 +257,9 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
         </div>
       </div>
 
-      ${
-        legajo.consolidado_desactualizado
-          ? '<div class="alert alert-warning">Se agregaron o eliminaron documentos desde la última consolidación. Presiona <strong>"Unir todo en Legajo PDF"</strong> para actualizar el archivo consolidado.</div>'
-          : ''
-      }
+      <div id="reunirAlert" class="alert alert-warning ${legajo.consolidado_desactualizado ? '' : 'hidden'}">
+        Se agregaron o eliminaron documentos desde la última consolidación. Presiona <strong>"Unir todo en Legajo PDF"</strong> para actualizar el archivo consolidado.
+      </div>
     </div>
 
     ${
@@ -145,10 +290,10 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
 
     <div class="card">
       <div class="card-header">
-        <h3>Documentos del Legajo (${docs.length})</h3>
-        <div class="actions-cell">
+        <h3 id="docsCountTitle">Documentos del Legajo (${docs.length})</h3>
+        <div id="docsActionButtons" class="actions-cell ${canWrite && docs.length > 0 ? '' : 'hidden'}">
           ${
-            canWrite && docs.length > 0
+            canWrite
               ? `
               <button type="button" id="openSendMailBtn" class="btn btn-primary">Enviar por correo</button>
               <button type="button" id="openConsolidateBtn" class="btn btn-success">Unir todo en Legajo PDF</button>
@@ -171,46 +316,8 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
               <th>Acciones</th>
             </tr>
           </thead>
-          <tbody>
-            ${
-              docs.length === 0
-                ? '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);">Aún no hay documentos en este legajo.</td></tr>'
-                : docs
-                    .map(
-                      (d, index) => `
-                <tr>
-                  <td class="col-nowrap">#${index + 1}</td>
-                  <td class="col-nowrap"><span class="badge badge-info">${escapeHtml(d.categoria_nombre)}</span></td>
-                  <td style="min-width:200px;max-width:340px;overflow-wrap:anywhere;">
-                    <div style="font-weight:600;">${escapeHtml(d.nombre_archivo_prefijado)}</div>
-                    <small style="color:var(--text-muted);">Original: ${escapeHtml(d.nombre_original)}</small>
-                  </td>
-                  <td class="col-nowrap">${d.tipo_original === 'pdf' ? 'PDF' : 'Imagen (WebP)'}</td>
-                  <td class="col-nowrap">${formatBytes(d.peso_original_bytes)} → <strong>${formatBytes(d.peso_optimizado_bytes)}</strong></td>
-                  <td class="col-nowrap">
-                    ${
-                      d.enviado
-                        ? `<span class="badge badge-completo" title="Enviado el ${escapeHtml(formatDateTime(d.ultimo_envio_at))}">Enviado</span>`
-                        : '<span class="badge badge-pendiente">Sin enviar</span>'
-                    }
-                  </td>
-                  <td class="actions-cell">
-                    <button type="button" class="btn btn-outline btn-sm doc-preview-btn"
-                      data-id="${d.id}"
-                      data-type="${escapeHtml(d.tipo_original)}"
-                      data-name="${escapeHtml(d.nombre_archivo_prefijado)}">Ver</button>
-                    <a class="btn btn-outline btn-sm" href="/api/documentos/${d.id}/archivo?download=1">Descargar</a>
-                    ${
-                      canWrite
-                        ? `<button type="button" class="btn btn-primary btn-sm doc-send-btn" data-id="${d.id}">Enviar</button>
-                           <button type="button" class="btn btn-danger btn-sm doc-del-btn" data-id="${d.id}" data-enviado="${d.enviado ? '1' : '0'}">Eliminar</button>`
-                        : ''
-                    }
-                  </td>
-                </tr>`
-                    )
-                    .join('')
-            }
+          <tbody id="docsTableBody">
+            ${renderDocsRowsHtml()}
           </tbody>
         </table>
       </div>
@@ -236,7 +343,7 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
 
     <div class="card">
       <div class="card-header">
-        <h3>Historial de Envíos (${envios.length})</h3>
+        <h3 id="enviosCountTitle">Historial de Envíos (${envios.length})</h3>
       </div>
       <div class="table-wrap">
         <table>
@@ -252,45 +359,8 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
               <th>Estado</th>
             </tr>
           </thead>
-          <tbody>
-            ${
-              envios.length === 0
-                ? '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);">Aún no se han realizado envíos por correo para este legajo.</td></tr>'
-                : envios
-                    .map((ev) => {
-                      const toArr = parseJsonList(ev.destinatarios_to);
-                      const ccArr = parseJsonList(ev.destinatarios_cc);
-                      const docNames = (ev.documentos || []).map((d) => d.nombre_documento).join(', ');
-                      return `
-                <tr>
-                  <td class="col-nowrap">${escapeHtml(formatDateTime(ev.created_at))}</td>
-                  <td class="col-nowrap">${escapeHtml(ev.usuario_nombre)}</td>
-                  <td class="col-nowrap">
-                    <span class="badge ${ev.tipo_envio === 'completo' ? 'badge-info' : 'badge-warning'}">
-                      ${ev.tipo_envio === 'parcial' ? 'Parcial' : ev.tipo_envio === 'individual' ? 'Individual' : 'Completo'}
-                    </span>
-                  </td>
-                  <td style="min-width:220px;max-width:340px;overflow-wrap:anywhere;">
-                    <div style="font-weight:600;">${escapeHtml(ev.asunto)}</div>
-                    <small style="color:var(--text-muted);">${escapeHtml(ev.nombre_archivo_enviado)}</small>
-                  </td>
-                  <td style="min-width:180px;overflow-wrap:anywhere;">
-                    <div><strong>Para:</strong> ${escapeHtml(toArr.join(', '))}</div>
-                    ${ccArr.length > 0 ? `<small style="color:var(--text-muted);"><strong>CC:</strong> ${escapeHtml(ccArr.join(', '))}</small>` : ''}
-                  </td>
-                  <td class="col-nowrap" title="${escapeHtml(docNames)}">${(ev.documentos || []).length} doc(s)</td>
-                  <td class="col-nowrap">${formatBytes(ev.peso_bytes)}</td>
-                  <td class="col-nowrap">
-                    ${
-                      ev.estado === 'enviado'
-                        ? '<span class="badge badge-completo">Enviado</span>'
-                        : `<span class="badge badge-danger" style="background:var(--danger-soft);color:var(--danger);" title="${escapeHtml(ev.error_detalle || '')}">Error</span>`
-                    }
-                  </td>
-                </tr>`;
-                    })
-                    .join('')
-            }
+          <tbody id="enviosTableBody">
+            ${renderEnviosRowsHtml()}
           </tbody>
         </table>
       </div>
@@ -510,12 +580,14 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
     });
   }
 
-  // Preview & Delete individual docs
-  container.querySelectorAll('.doc-preview-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.dataset.id;
-      const type = btn.dataset.type;
-      const name = btn.dataset.name;
+  // Preview, Send & Delete individual docs (event delegation for seamless in-place refresh)
+  const docsTableBodyEl = document.getElementById('docsTableBody');
+  docsTableBodyEl?.addEventListener('click', async (e) => {
+    const previewBtn = e.target.closest('.doc-preview-btn');
+    if (previewBtn) {
+      const id = previewBtn.dataset.id;
+      const type = previewBtn.dataset.type;
+      const name = previewBtn.dataset.name;
       const url = `/api/documentos/${id}/archivo?t=${Date.now()}`;
 
       if (type === 'pdf') {
@@ -531,13 +603,21 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
           { large: true }
         );
       }
-    });
-  });
+      return;
+    }
 
-  container.querySelectorAll('.doc-del-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const docId = Number(btn.dataset.id);
-      const wasSent = btn.dataset.enviado === '1';
+    const sendBtn = e.target.closest('.doc-send-btn');
+    if (sendBtn) {
+      const docId = Number(sendBtn.dataset.id);
+      const doc = docs.find((d) => d.id === docId);
+      if (doc) openSendMailModal({ docIndividual: doc });
+      return;
+    }
+
+    const delBtn = e.target.closest('.doc-del-btn');
+    if (delBtn) {
+      const docId = Number(delBtn.dataset.id);
+      const wasSent = delBtn.dataset.enviado === '1';
       const msg = wasSent
         ? 'ATENCIÓN: Este documento ya fue enviado en un correo histórico. Si lo eliminas, el historial conservará su nombre pero el legajo volverá a Pendiente. ¿Continuar?'
         : '¿Eliminar este documento del legajo?';
@@ -545,11 +625,11 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
       try {
         await apiRequest(`/api/documentos/${docId}`, { method: 'DELETE' });
         showToast('Documento eliminado.', 'success');
-        renderLegajoDetalle(container, { legajoId, navigate, user });
+        await refreshDynamicSections();
       } catch (err) {
         showToast(err.message, 'error');
       }
-    });
+    }
   });
 
   // Unified Send Email Modal (legajo completo/parcial o documento individual)
@@ -852,14 +932,6 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
 
   document.getElementById('openSendMailBtn')?.addEventListener('click', () => {
     openSendMailModal({ docIndividual: null });
-  });
-
-  container.querySelectorAll('.doc-send-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const docId = Number(btn.dataset.id);
-      const doc = docs.find((d) => d.id === docId);
-      if (doc) openSendMailModal({ docIndividual: doc });
-    });
   });
 
   // Consolidate modal with Drag & Drop + Up/Down buttons
