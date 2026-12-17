@@ -10,7 +10,7 @@ const { buildLegajoNomenclatura, sanitizeMailSegment } = require('../utils/nomen
 const { resolveSafeStoragePath } = require('../services/storageService');
 const env = require('../config/env');
 const { mergePdfs } = require('../services/pdfService');
-const { sendLegajoMail } = require('../services/mailService');
+const { sendLegajoMail, sendMultiAttachmentMail } = require('../services/mailService');
 const { createJob, runBackgroundJob } = require('../services/jobQueueService');
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -110,6 +110,9 @@ async function enviarCorreoLegajo(req, res, next) {
     const rawTipo = String(req.body.tipo_envio || 'completo');
     const tipoEnvio = ['completo', 'parcial', 'individual'].includes(rawTipo) ? rawTipo : 'completo';
     const documentoId = req.body.documento_id ? Number.parseInt(req.body.documento_id, 10) : null;
+    const selectedDocIds = Array.isArray(req.body.documento_ids)
+      ? Array.from(new Set(req.body.documento_ids.map((v) => Number.parseInt(v, 10)).filter(Boolean)))
+      : [];
     const toList = parseEmailList(req.body.to);
     const ccList = parseEmailList(req.body.cc || []);
     const customAsunto = sanitizeMailSegment(req.body.asunto || '').slice(0, 240);
@@ -195,7 +198,22 @@ async function enviarCorreoLegajo(req, res, next) {
       }
       docsToSend = docs;
     } else {
-      docsToSend = docs.filter((d) => !d.ya_enviado);
+      const pendingDocs = docs.filter((d) => !d.ya_enviado);
+      if (selectedDocIds.length > 0) {
+        const selectedSet = new Set(selectedDocIds);
+        const matched = docs.filter((d) => selectedSet.has(d.id));
+        if (matched.length !== selectedDocIds.length) {
+          throw new AppError('Uno o más documentos seleccionados no pertenecen a este legajo.', 400);
+        }
+        const alreadySent = matched.filter((d) => d.ya_enviado);
+        if (alreadySent.length > 0) {
+          throw new AppError('Solo se pueden seleccionar documentos con estado "Sin enviar".', 400);
+        }
+        docsToSend = matched;
+      } else {
+        docsToSend = pendingDocs;
+      }
+
       if (docsToSend.length === 0) {
         throw new AppError('No hay documentos pendientes de envío. Puede reenviar el legajo completo.', 400);
       }
@@ -336,7 +354,191 @@ async function enviarCorreoLegajo(req, res, next) {
   }
 }
 
+async function enviarLoteLegajos(req, res, next) {
+  try {
+    const legajoIds = Array.isArray(req.body.legajo_ids)
+      ? Array.from(new Set(req.body.legajo_ids.map((v) => Number.parseInt(v, 10)).filter(Boolean)))
+      : [];
+    const toList = parseEmailList(req.body.to);
+    const ccList = parseEmailList(req.body.cc || []);
+    const customAsunto = sanitizeMailSegment(req.body.asunto || '').slice(0, 240);
+    const cuerpo = normalizeNull(req.body.cuerpo);
+    const marcarCompleto = Boolean(req.body.marcar_completo);
+
+    if (legajoIds.length === 0) {
+      throw new AppError('Debe seleccionar al menos un legajo para enviar.', 400);
+    }
+    if (toList.length === 0) {
+      throw new AppError('Debe seleccionar o ingresar al menos un destinatario (Para).', 400);
+    }
+
+    const placeholders = legajoIds.map(() => '?').join(',');
+    const [legajosRows] = await pool.execute(
+      `SELECT l.*,
+              c.nombre AS colegio_nombre,
+              c.prefijo AS colegio_prefijo,
+              c.nombre_nomenclatura AS colegio_nomenclatura,
+              p.nombre AS proveedor_nombre
+       FROM legajos l
+       INNER JOIN colegios c ON c.id = l.colegio_id
+       INNER JOIN proveedores p ON p.id = l.proveedor_id
+       WHERE l.id IN (${placeholders})`,
+      legajoIds
+    );
+
+    if (legajosRows.length !== legajoIds.length) {
+      throw new AppError('Uno o más legajos no fueron encontrados.', 404);
+    }
+
+    const attachments = [];
+    let totalBytes = 0;
+
+    for (const leg of legajosRows) {
+      if (!leg.archivo_consolidado_ruta) {
+        throw new AppError(`El legajo #${leg.id} aún no tiene PDF consolidado.`, 400);
+      }
+      if (leg.consolidado_desactualizado) {
+        throw new AppError(`El legajo #${leg.id} tiene cambios pendientes de Re-unir.`, 400);
+      }
+      const absPath = resolveSafeStoragePath(leg.archivo_consolidado_ruta);
+      if (!fs.existsSync(absPath)) {
+        throw new AppError(`No se encuentra en disco el PDF del legajo #${leg.id}.`, 404);
+      }
+      const stat = await fsPromises.stat(absPath);
+      totalBytes += stat.size;
+
+      const { filename } = buildLegajoNomenclatura({
+        proveedorNombre: leg.proveedor_nombre,
+        numeroFactura: leg.numero_factura,
+        colegioNombre: leg.colegio_nomenclatura || leg.colegio_nombre
+      });
+      attachments.push({
+        legajoId: leg.id,
+        filename: leg.archivo_consolidado_nombre || filename,
+        path: absPath,
+        size: stat.size
+      });
+    }
+
+    const maxBytes = env.smtp.maxAttachmentMb * 1024 * 1024;
+    if (totalBytes > maxBytes) {
+      const sizeMb = (totalBytes / (1024 * 1024)).toFixed(2);
+      throw new AppError(
+        `El peso total de los ${attachments.length} legajos (${sizeMb} MB) supera el límite seguro de ${env.smtp.maxAttachmentMb} MB para Gmail Workspace.`,
+        400
+      );
+    }
+
+    const subject =
+      customAsunto ||
+      `FACEL - Envío de ${legajosRows.length} Legajo(s) - ${legajosRows[0].colegio_nomenclatura || legajosRows[0].colegio_nombre}`;
+
+    const userId = req.user.id;
+    const job = createJob({
+      userId,
+      legajoId: 0,
+      type: 'correo-lote',
+      description: `Enviando ${legajosRows.length} legajo(s) por correo`
+    });
+
+    runBackgroundJob(job, async () => {
+      let mailResult;
+      try {
+        mailResult = await sendMultiAttachmentMail({
+          colegioPrefijo: legajosRows[0].colegio_prefijo,
+          to: toList,
+          cc: ccList,
+          subject,
+          bodyText: cuerpo,
+          attachments
+        });
+      } catch (smtpErr) {
+        const errorDetail = sanitizeSmtpError(smtpErr);
+        for (const att of attachments) {
+          await pool.execute(
+            `INSERT INTO legajo_envios
+              (legajo_id, usuario_id, tipo_envio, asunto, cuerpo, destinatarios_to, destinatarios_cc,
+               nombre_archivo_enviado, peso_bytes, estado, error_detalle)
+             VALUES (?, ?, 'completo', ?, ?, ?, ?, ?, ?, 'error', ?)`,
+            [
+              att.legajoId,
+              userId,
+              subject,
+              cuerpo,
+              JSON.stringify(toList),
+              ccList.length > 0 ? JSON.stringify(ccList) : null,
+              att.filename,
+              att.size,
+              errorDetail
+            ]
+          );
+        }
+        throw new Error(`No se pudo enviar el lote de legajos: ${errorDetail}`);
+      }
+
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+
+        for (const att of attachments) {
+          const [envioRes] = await conn.execute(
+            `INSERT INTO legajo_envios
+              (legajo_id, usuario_id, tipo_envio, asunto, cuerpo, destinatarios_to, destinatarios_cc,
+               nombre_archivo_enviado, peso_bytes, estado, message_id)
+             VALUES (?, ?, 'completo', ?, ?, ?, ?, ?, ?, 'enviado', ?)`,
+            [
+              att.legajoId,
+              userId,
+              subject,
+              cuerpo,
+              JSON.stringify(toList),
+              ccList.length > 0 ? JSON.stringify(ccList) : null,
+              att.filename,
+              att.size,
+              mailResult.messageId
+            ]
+          );
+
+          const [legDocs] = await conn.execute(
+            'SELECT id, nombre_archivo_prefijado FROM documentos WHERE legajo_id = ?',
+            [att.legajoId]
+          );
+          for (const d of legDocs) {
+            await conn.execute(
+              'INSERT INTO legajo_envio_documentos (envio_id, documento_id, nombre_documento) VALUES (?, ?, ?)',
+              [envioRes.insertId, d.id, d.nombre_archivo_prefijado]
+            );
+          }
+
+          if (marcarCompleto) {
+            await conn.execute("UPDATE legajos SET estado = 'completo' WHERE id = ?", [
+              att.legajoId
+            ]);
+          }
+        }
+
+        await conn.commit();
+      } catch (txErr) {
+        await conn.rollback();
+        throw txErr;
+      } finally {
+        conn.release();
+      }
+
+      return `Se enviaron ${attachments.length} legajo(s) juntos por correo correctamente.`;
+    });
+
+    return res.status(202).json({
+      job,
+      message: `Enviando ${attachments.length} legajo(s) en segundo plano...`
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   listEnviosLegajo,
-  enviarCorreoLegajo
+  enviarCorreoLegajo,
+  enviarLoteLegajos
 };

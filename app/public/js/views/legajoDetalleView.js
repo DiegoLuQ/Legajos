@@ -72,12 +72,23 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
 
   function renderDocsRowsHtml() {
     if (docs.length === 0) {
-      return '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);">Aún no hay documentos en este legajo.</td></tr>';
+      return `<tr><td colspan="${canWrite ? 8 : 7}" style="text-align:center;color:var(--text-muted);">Aún no hay documentos en este legajo.</td></tr>`;
     }
     return docs
       .map(
         (d, index) => `
       <tr>
+        ${
+          canWrite
+            ? `<td class="col-nowrap" style="text-align:center;">
+                ${
+                  !d.enviado
+                    ? `<input type="checkbox" class="doc-select-chk" data-id="${d.id}" style="width:auto;" title="Seleccionar para enviar">`
+                    : `<input type="checkbox" disabled style="width:auto;opacity:0.4;" title="Documento ya enviado">`
+                }
+              </td>`
+            : ''
+        }
         <td class="col-nowrap">#${index + 1}</td>
         <td class="col-nowrap"><span class="badge badge-info">${escapeHtml(d.categoria_nombre)}</span></td>
         <td style="min-width:200px;max-width:340px;overflow-wrap:anywhere;">
@@ -190,6 +201,7 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
 
       const docsBody = document.getElementById('docsTableBody');
       if (docsBody) docsBody.innerHTML = renderDocsRowsHtml();
+      updateSelectedDocsUI();
 
       const envTitle = document.getElementById('enviosCountTitle');
       if (envTitle) envTitle.textContent = `Historial de Envíos (${envios.length})`;
@@ -295,6 +307,7 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
           ${
             canWrite
               ? `
+              <button type="button" id="sendSelectedDocsBtn" class="btn btn-primary hidden">Enviar seleccionados (0)</button>
               <button type="button" id="openSendMailBtn" class="btn btn-primary">Enviar por correo</button>
               <button type="button" id="openConsolidateBtn" class="btn btn-success">Unir todo en Legajo PDF</button>
             `
@@ -307,6 +320,7 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
         <table>
           <thead>
             <tr>
+              ${canWrite ? '<th style="width:36px;text-align:center;"><input type="checkbox" id="selectAllPendingDocsChk" style="width:auto;" title="Seleccionar todos los Sin enviar"></th>' : ''}
               <th>Orden</th>
               <th>Categoría</th>
               <th>Archivo</th>
@@ -580,8 +594,49 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
     });
   }
 
+  function getSelectedPendingIds() {
+    return Array.from(document.querySelectorAll('.doc-select-chk:checked')).map((el) =>
+      Number(el.dataset.id)
+    );
+  }
+
+  function updateSelectedDocsUI() {
+    const selectedIds = getSelectedPendingIds();
+    const sendSelBtn = document.getElementById('sendSelectedDocsBtn');
+    if (sendSelBtn) {
+      if (selectedIds.length > 0) {
+        sendSelBtn.textContent = `Enviar seleccionados (${selectedIds.length})`;
+        sendSelBtn.classList.remove('hidden');
+      } else {
+        sendSelBtn.classList.add('hidden');
+      }
+    }
+    const allPendingChks = document.querySelectorAll('.doc-select-chk');
+    const selectAllChk = document.getElementById('selectAllPendingDocsChk');
+    if (selectAllChk) {
+      selectAllChk.disabled = allPendingChks.length === 0;
+      selectAllChk.checked =
+        allPendingChks.length > 0 && selectedIds.length === allPendingChks.length;
+    }
+  }
+
+  document.getElementById('selectAllPendingDocsChk')?.addEventListener('change', (e) => {
+    const checked = e.target.checked;
+    document.querySelectorAll('.doc-select-chk').forEach((chk) => {
+      chk.checked = checked;
+    });
+    updateSelectedDocsUI();
+  });
+
   // Preview, Send & Delete individual docs (event delegation for seamless in-place refresh)
   const docsTableBodyEl = document.getElementById('docsTableBody');
+  docsTableBodyEl?.addEventListener('change', (e) => {
+    if (e.target.classList.contains('doc-select-chk')) {
+      updateSelectedDocsUI();
+    }
+  });
+  updateSelectedDocsUI();
+
   docsTableBodyEl?.addEventListener('click', async (e) => {
     const previewBtn = e.target.closest('.doc-preview-btn');
     if (previewBtn) {
@@ -632,8 +687,13 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
     }
   });
 
-  // Unified Send Email Modal (legajo completo/parcial o documento individual)
-  async function openSendMailModal({ docIndividual = null } = {}) {
+  // Unified Send Email Modal (legajo completo/parcial, seleccionados o documento individual)
+  async function openSendMailModal({ docIndividual = null, selectedDocIds = null } = {}) {
+    const isCustomSelection = Array.isArray(selectedDocIds) && selectedDocIds.length > 0;
+    const selectedDocsList = isCustomSelection
+      ? docs.filter((d) => selectedDocIds.includes(d.id))
+      : [];
+
     const destRes = await apiRequest('/api/destinatarios/activos');
     const destinatarios = destRes.data || [];
     const grupos = destRes.grupos || [];
@@ -644,11 +704,13 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
     const hasSent = enviosResumen.enviados_count > 0;
     const defaultTipo = docIndividual
       ? 'individual'
-      : hasPending && hasSent
+      : isCustomSelection
         ? 'parcial'
-        : legajo.archivo_consolidado_ruta
-          ? 'completo'
-          : 'parcial';
+        : hasPending && hasSent
+          ? 'parcial'
+          : legajo.archivo_consolidado_ruta
+            ? 'completo'
+            : 'parcial';
 
     const baseSubject = legajo.nomenclatura_preview?.subject || `FACEL - ${legajo.proveedor_nombre}`;
     const fullSubject = baseSubject.replace(/ - COMPLEMENTO$/, '');
@@ -661,6 +723,10 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
     const fechaHoyStr = formatDate(new Date().toISOString().slice(0, 10));
 
     function buildDefaultBody(subjectStr, filenameStr) {
+      const selectedSummary = isCustomSelection
+        ? `- Documentos incluidos (${selectedDocsList.length}): ${selectedDocsList.map((d) => d.categoria_nombre).join(', ')}`
+        : null;
+
       return [
         'Estimados,',
         '',
@@ -670,6 +736,7 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
         `- N° Factura: ${legajo.numero_factura || 'SIN FACTURA'}`,
         `- Fecha Legajo: ${fechaLegajoStr}`,
         docIndividual ? `- Documento: ${docIndividual.categoria_nombre} (${docIndividual.nombre_archivo_prefijado})` : null,
+        selectedSummary,
         `- Archivo adjunto: ${filenameStr}`,
         '',
         'Saludos cordiales.'
@@ -687,22 +754,24 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
     const initialFilename = `${initialSubject}.pdf`;
 
     const modalTitle = docIndividual
-      ? `Enviar Documento Individual (#${docIndividual.categoria_nombre})`
-      : `Enviar Legajo #${legajo.id} por Correo`;
+      ? `Enviar Documento Individual (${docIndividual.categoria_nombre})`
+      : isCustomSelection
+        ? `Enviar ${selectedDocsList.length} Documento(s) Seleccionado(s)`
+        : `Enviar Legajo #${legajo.id} por Correo`;
 
     const body = openModal(
       modalTitle,
       `
       <form id="sendMailForm" class="form-stack">
         ${
-          !docIndividual && !hasPending
+          !docIndividual && !isCustomSelection && !hasPending
             ? '<div class="alert alert-warning">Todos los documentos ya fueron enviados anteriormente. Este envío reenviará el legajo consolidado completo.</div>'
             : ''
         }
 
         ${
-          docIndividual
-            ? `<input type="hidden" id="smTipo" value="individual">`
+          docIndividual || isCustomSelection
+            ? `<input type="hidden" id="smTipo" value="${docIndividual ? 'individual' : 'parcial'}">`
             : `
         <div class="form-group">
           <label for="smTipo">Modo de envío</label>
@@ -849,7 +918,7 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
     cuerpoInput.addEventListener('input', () => { userEditedCuerpo = true; });
 
     function updateSendPreview() {
-      if (docIndividual) return;
+      if (docIndividual || isCustomSelection) return;
       const mode = tipoSelect.value;
       const subj = mode === 'parcial' ? partialSubject : fullSubject;
       const fname = `${subj}.pdf`;
@@ -871,7 +940,7 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
       }
     }
 
-    if (!docIndividual && tipoSelect) {
+    if (!docIndividual && !isCustomSelection && tipoSelect) {
       tipoSelect.addEventListener('change', updateSendPreview);
       updateSendPreview();
     }
@@ -911,6 +980,7 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
           body: {
             tipo_envio: tipoSelect.value,
             documento_id: docIndividual ? docIndividual.id : null,
+            documento_ids: isCustomSelection ? selectedDocIds : undefined,
             asunto: asuntoInput.value.trim(),
             to,
             cc,
@@ -929,6 +999,12 @@ export async function renderLegajoDetalle(container, { legajoId, navigate, user 
       }
     });
   }
+
+  document.getElementById('sendSelectedDocsBtn')?.addEventListener('click', () => {
+    const ids = getSelectedPendingIds();
+    if (ids.length === 0) return;
+    openSendMailModal({ selectedDocIds: ids });
+  });
 
   document.getElementById('openSendMailBtn')?.addEventListener('click', () => {
     openSendMailModal({ docIndividual: null });

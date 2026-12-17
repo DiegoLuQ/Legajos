@@ -3,6 +3,7 @@ import { closeModal, escapeHtml, showToast } from './utils.js';
 import { renderDashboard } from './views/dashboardView.js';
 import { renderLegajos } from './views/legajosView.js';
 import { renderNuevoLegajo } from './views/nuevoLegajoView.js';
+import { renderCargaMasiva } from './views/cargaMasivaView.js';
 import { renderLegajoDetalle } from './views/legajoDetalleView.js';
 import {
   renderCategorias,
@@ -61,6 +62,7 @@ const PAGE_TITLES = {
   dashboard: 'Dashboard',
   legajos: 'Legajos',
   'nuevo-legajo': 'Nuevo Legajo',
+  'carga-masiva': 'Carga Masiva de Legajos (FACEL)',
   'legajo-detalle': 'Detalle de Legajo',
   proveedores: 'Proveedores',
   categorias: 'Categorías de Documentos',
@@ -93,6 +95,8 @@ async function navigate(view, params = {}) {
       await renderLegajos(main, { navigate, user: currentUser });
     } else if (view === 'nuevo-legajo') {
       await renderNuevoLegajo(main, { navigate, user: currentUser });
+    } else if (view === 'carga-masiva') {
+      await renderCargaMasiva(main, { navigate, user: currentUser });
     } else if (view === 'legajo-detalle') {
       await renderLegajoDetalle(main, { legajoId: params.legajoId, navigate, user: currentUser });
     } else if (view === 'proveedores') {

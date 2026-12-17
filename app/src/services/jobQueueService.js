@@ -23,6 +23,7 @@ function createJob({ userId, legajoId, type, description }) {
     description,
     status: 'processing', // 'processing' | 'done' | 'error'
     message: null,
+    data: null,
     createdAt: Date.now(),
     finishedAt: null
   };
@@ -30,11 +31,12 @@ function createJob({ userId, legajoId, type, description }) {
   return job;
 }
 
-function completeJob(jobId, message) {
+function completeJob(jobId, message, data = null) {
   const job = jobs.get(jobId);
   if (!job) return;
   job.status = 'done';
   job.message = message;
+  job.data = data;
   job.finishedAt = Date.now();
 }
 
@@ -58,6 +60,7 @@ function getJobsForUser(userId) {
         description: job.description,
         status: job.status,
         message: job.message,
+        data: job.data,
         createdAt: job.createdAt,
         finishedAt: job.finishedAt
       });
@@ -82,8 +85,12 @@ function hasActiveDocJobForLegajo(legajoId) {
 function runBackgroundJob(job, taskFn) {
   setImmediate(async () => {
     try {
-      const successMessage = await taskFn();
-      completeJob(job.id, successMessage || 'Tarea completada.');
+      const result = await taskFn();
+      if (result && typeof result === 'object' && 'message' in result) {
+        completeJob(job.id, result.message, result.data || null);
+      } else {
+        completeJob(job.id, result || 'Tarea completada.');
+      }
     } catch (err) {
       console.error(`[BackgroundJob ${job.id}]`, err);
       failJob(job.id, err?.message || 'Error en tarea en segundo plano.');

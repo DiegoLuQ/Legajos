@@ -1,9 +1,11 @@
 const path = require('path');
 const fs = require('fs');
+const fsPromises = require('fs/promises');
 const pool = require('../config/db');
 const { AppError } = require('../middlewares/errorHandler');
-const { normalizeNull } = require('../utils/sanitize');
+const { normalizeNull, sanitizeFilename } = require('../utils/sanitize');
 const { buildLegajoNomenclatura } = require('../utils/nomenclatura');
+const { validateUploadedFile } = require('../utils/magicBytes');
 const {
   ensureLegajoDirs,
   resolveSafeStoragePath,
@@ -11,8 +13,8 @@ const {
   deleteFileIfExists,
   deleteLegajoDirectory
 } = require('../services/storageService');
-const { mergePdfs } = require('../services/pdfService');
-const { hasActiveDocJobForLegajo } = require('../services/jobQueueService');
+const { mergePdfs, optimizePdf } = require('../services/pdfService');
+const { createJob, hasActiveDocJobForLegajo, runBackgroundJob } = require('../services/jobQueueService');
 
 const VALID_ESTADOS = new Set(['pendiente', 'completo']);
 
@@ -452,6 +454,171 @@ async function serveConsolidado(req, res, next) {
   }
 }
 
+async function cargaMasivaLegajos(req, res, next) {
+  const files = req.files || [];
+  try {
+    if (files.length === 0) {
+      throw new AppError('Debe seleccionar al menos un archivo PDF.', 400);
+    }
+
+    let metadataList = [];
+    try {
+      metadataList = JSON.parse(String(req.body.metadata || '[]'));
+    } catch {
+      throw new AppError('Metadatos de carga masiva inválidos.', 400);
+    }
+
+    if (!Array.isArray(metadataList) || metadataList.length !== files.length) {
+      throw new AppError('La cantidad de metadatos no coincide con los archivos subidos.', 400);
+    }
+
+    const prepared = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      const meta = metadataList[i] || {};
+      const colegioId = Number.parseInt(meta.colegio_id, 10);
+      const proveedorId = Number.parseInt(meta.proveedor_id, 10);
+      const numeroFactura = normalizeNull(meta.numero_factura);
+      const fecha = normalizeNull(meta.fecha);
+      const estado = VALID_ESTADOS.has(meta.estado) ? meta.estado : 'pendiente';
+
+      if (!colegioId || !proveedorId || !fecha) {
+        throw new AppError(
+          `El archivo "${file.originalname}" requiere colegio, proveedor y fecha válidos.`,
+          400
+        );
+      }
+
+      const detected = await validateUploadedFile(file.path, file.originalname);
+      if (detected !== 'pdf') {
+        throw new AppError(
+          `El archivo "${file.originalname}" debe ser un PDF válido para carga masiva.`,
+          400
+        );
+      }
+
+      prepared.push({
+        file,
+        colegioId,
+        proveedorId,
+        numeroFactura,
+        fecha,
+        estado
+      });
+    }
+
+    const [catRows] = await pool.execute(
+      "SELECT id, prefijo FROM categorias_documentos WHERE prefijo IN ('otro', 'factura') ORDER BY FIELD(prefijo, 'otro', 'factura') LIMIT 1"
+    );
+    const defaultCat = catRows[0] || { id: 1, prefijo: 'otro' };
+    const [colRows] = await pool.execute('SELECT id, nombre, nombre_nomenclatura FROM colegios');
+    const colMap = new Map(colRows.map((c) => [c.id, c]));
+    const [provRows] = await pool.execute('SELECT id, nombre FROM proveedores');
+    const provMap = new Map(provRows.map((p) => [p.id, p]));
+
+    const userId = req.user.id;
+    const job = createJob({
+      userId,
+      legajoId: 0,
+      type: 'carga-masiva',
+      description: `Creando y optimizando ${prepared.length} legajo(s) masivos`
+    });
+
+    runBackgroundJob(job, async () => {
+      try {
+        const createdLegajos = [];
+        for (let i = 0; i < prepared.length; i += 1) {
+          const item = prepared[i];
+          const [legRes] = await pool.execute(
+            `INSERT INTO legajos
+              (colegio_id, proveedor_id, usuario_id, numero_factura, fecha, estado)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [item.colegioId, item.proveedorId, userId, item.numeroFactura, item.fecha, item.estado]
+          );
+          const legajoId = legRes.insertId;
+          const { docsDir, consolidadoDir } = await ensureLegajoDirs(legajoId);
+
+          const cleanOriginal = sanitizeFilename(item.file.originalname);
+          const ext = path.extname(cleanOriginal);
+          const nameNoExt = cleanOriginal.slice(0, cleanOriginal.length - ext.length);
+          const basePrefixedName = `${defaultCat.prefijo}_${Date.now()}_${i + 1}_${nameNoExt}`;
+
+          const optResult = await optimizePdf(item.file.path, docsDir, basePrefixedName);
+          const docRelPath = toRelativeStoragePath(optResult.pdfPath);
+
+          const colInfo = colMap.get(item.colegioId);
+          const provInfo = provMap.get(item.proveedorId);
+          const { filename: consolidatedFilename } = buildLegajoNomenclatura({
+            proveedorNombre: provInfo?.nombre || 'PROVEEDOR',
+            numeroFactura: item.numeroFactura,
+            colegioNombre: colInfo?.nombre_nomenclatura || colInfo?.nombre || 'Colegio'
+          });
+
+          const consolidatedAbs = resolveSafeStoragePath(
+            path.join(consolidadoDir, `consolidado_id${legajoId}.pdf`)
+          );
+          await fsPromises.copyFile(optResult.pdfPath, consolidatedAbs);
+          const consolidatedRel = toRelativeStoragePath(consolidatedAbs);
+
+          await pool.execute(
+            `INSERT INTO documentos
+              (legajo_id, categoria_id, nombre_original, nombre_archivo_prefijado, tipo_original,
+               ruta_archivo_optimizado, ruta_pdf_para_union, peso_original_bytes, peso_optimizado_bytes,
+               orden, subido_por)
+             VALUES (?, ?, ?, ?, 'pdf', ?, ?, ?, ?, 1, ?)`,
+            [
+              legajoId,
+              defaultCat.id,
+              cleanOriginal,
+              `${basePrefixedName}.pdf`,
+              docRelPath,
+              docRelPath,
+              item.file.size,
+              optResult.optimizedBytes,
+              userId
+            ]
+          );
+
+          await pool.execute(
+            `UPDATE legajos
+             SET archivo_consolidado_nombre = ?,
+                 archivo_consolidado_ruta = ?,
+                 consolidado_peso_bytes = ?,
+                 consolidado_updated_at = NOW(),
+                 consolidado_desactualizado = FALSE
+             WHERE id = ?`,
+            [consolidatedFilename, consolidatedRel, optResult.optimizedBytes, legajoId]
+          );
+
+          createdLegajos.push({
+            id: legajoId,
+            colegio_nombre: colInfo?.nombre || '',
+            proveedor_nombre: provInfo?.nombre || '',
+            numero_factura: item.numeroFactura,
+            archivo_consolidado_nombre: consolidatedFilename,
+            consolidado_peso_bytes: optResult.optimizedBytes
+          });
+        }
+
+        return {
+          message: `${createdLegajos.length} legajo(s) creados y optimizados correctamente.`,
+          data: { legajos: createdLegajos }
+        };
+      } finally {
+        await Promise.all(files.map((f) => fsPromises.unlink(f.path).catch(() => {})));
+      }
+    });
+
+    return res.status(202).json({
+      job,
+      message: `Recibidos ${prepared.length} legajo(s). Procesando en segundo plano...`
+    });
+  } catch (err) {
+    await Promise.all(files.map((f) => fsPromises.unlink(f.path).catch(() => {})));
+    return next(err);
+  }
+}
+
 module.exports = {
   listLegajos,
   getLegajoById,
@@ -460,5 +627,6 @@ module.exports = {
   updateLegajoEstado,
   deleteLegajo,
   consolidateLegajo,
-  serveConsolidado
+  serveConsolidado,
+  cargaMasivaLegajos
 };

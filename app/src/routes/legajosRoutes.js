@@ -8,6 +8,20 @@ const enviosController = require('../controllers/enviosController');
 
 const router = express.Router();
 
+router.post(
+  '/carga-masiva',
+  authenticate,
+  requireRole('admin', 'digitador'),
+  upload.array('archivos', 20),
+  legajosController.cargaMasivaLegajos
+);
+router.post(
+  '/enviar-lote',
+  authenticate,
+  requireRole('admin', 'digitador'),
+  enviosController.enviarLoteLegajos
+);
+
 router.get('/', authenticate, legajosController.listLegajos);
 router.get('/:id', authenticate, legajosController.getLegajoById);
 router.post('/', authenticate, requireRole('admin', 'digitador'), legajosController.createLegajo);
