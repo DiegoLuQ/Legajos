@@ -150,15 +150,18 @@ async function bootstrap() {
     appShell.classList.add('sidebar-collapsed');
   }
 
-  document.getElementById('menuToggleBtn').addEventListener('click', () => {
+  function toggleMenu() {
     if (window.innerWidth <= 768) {
-      document.getElementById('sidebar').classList.add('open');
-      document.getElementById('sidebarOverlay').classList.remove('hidden');
+      const isOpen = document.getElementById('sidebar').classList.toggle('open');
+      document.getElementById('sidebarOverlay').classList.toggle('hidden', !isOpen);
     } else {
       const collapsed = appShell.classList.toggle('sidebar-collapsed');
       localStorage.setItem('sidebarCollapsed', collapsed ? '1' : '0');
     }
-  });
+  }
+
+  document.getElementById('menuToggleBtn').addEventListener('click', toggleMenu);
+  document.getElementById('sidebarCollapseBtn')?.addEventListener('click', toggleMenu);
 
   document.getElementById('sidebarOverlay').addEventListener('click', closeSidebar);
   document.getElementById('modalCloseBtn').addEventListener('click', closeModal);

@@ -117,24 +117,9 @@ export async function renderCargaMasiva(container, { navigate }) {
         </div>
       </div>
 
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Archivo</th>
-              <th>Colegio *</th>
-              <th>Proveedor *</th>
-              <th>N° Factura</th>
-              <th>Fecha *</th>
-              <th>Estado</th>
-              <th>Quitar</th>
-            </tr>
-          </thead>
-          <tbody id="cmTableBody"></tbody>
-        </table>
-      </div>
+      <div id="cmCardsList" class="cm-cards-list"></div>
 
-      <div class="actions-cell" style="margin-top:1rem;">
+      <div class="actions-cell" style="margin-top:1.1rem;">
         <button type="button" id="cmSubmitBtn" class="btn btn-primary">Crear y Optimizar Legajos</button>
       </div>
     </div>
@@ -156,74 +141,86 @@ export async function renderCargaMasiva(container, { navigate }) {
 
   function renderTable() {
     const previewCard = document.getElementById('cmPreviewCard');
-    const tbody = document.getElementById('cmTableBody');
+    const listEl = document.getElementById('cmCardsList');
     const title = document.getElementById('cmPreviewTitle');
 
     if (items.length === 0) {
       previewCard.classList.add('hidden');
-      tbody.innerHTML = '';
+      listEl.innerHTML = '';
       return;
     }
 
     previewCard.classList.remove('hidden');
     title.textContent = `Legajos detectados (${items.length})`;
 
-    tbody.innerHTML = items
+    listEl.innerHTML = items
       .map((item, idx) => {
         const missingProv = !item.proveedorId;
         return `
-        <tr>
-          <td style="min-width:190px;max-width:260px;overflow-wrap:anywhere;">
-            <strong>${escapeHtml(item.file.name)}</strong>
-            <div style="font-size:0.78rem;color:var(--text-muted);">${formatBytes(item.file.size)}</div>
-          </td>
-          <td>
-            <select class="cm-colegio" data-idx="${idx}">
-              <option value="">Seleccione...</option>
-              ${colegios
-                .map(
-                  (c) =>
-                    `<option value="${c.id}" ${String(item.colegioId) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.nombre)}</option>`
-                )
-                .join('')}
-            </select>
-          </td>
-          <td style="min-width:230px;">
-            <select class="cm-proveedor" data-idx="${idx}">
-              <option value="">Seleccione proveedor...</option>
-              ${proveedores
-                .map(
-                  (p) =>
-                    `<option value="${p.id}" ${String(item.proveedorId) === String(p.id) ? 'selected' : ''}>${escapeHtml(p.nombre)}</option>`
-                )
-                .join('')}
-            </select>
-            ${
-              missingProv
-                ? `<div style="margin-top:0.35rem;">
-                    <button type="button" class="btn btn-outline btn-sm cm-create-prov-btn" data-idx="${idx}" style="color:var(--amber);border-color:var(--amber);">
-                      Este proveedor no existe${item.proveedorRaw ? ` (${escapeHtml(item.proveedorRaw)})` : ''}, ¿lo creamos?
-                    </button>
-                  </div>`
-                : ''
-            }
-          </td>
-          <td>
-            <input type="text" class="cm-factura" data-idx="${idx}" value="${escapeHtml(item.numeroFactura)}" placeholder="SIN FACTURA" style="min-width:110px;">
-          </td>
-          <td>
-            <input type="date" class="cm-fecha" data-idx="${idx}" value="${escapeHtml(item.fecha)}">
-          </td>
-          <td>
-            <select class="cm-estado" data-idx="${idx}">
-              <option value="pendiente" ${item.estado === 'pendiente' ? 'selected' : ''}>Pendiente</option>
-              <option value="completo" ${item.estado === 'completo' ? 'selected' : ''}>Completo</option>
-            </select>
-          </td>
-          <td>
+        <div class="cm-item-card">
+          <div class="cm-item-header">
+            <div>
+              <strong>#${idx + 1} — ${escapeHtml(item.file.name)}</strong>
+              <span class="badge badge-muted" style="margin-left:0.4rem;">${formatBytes(item.file.size)}</span>
+            </div>
             <button type="button" class="btn btn-danger btn-sm cm-remove-btn" data-idx="${idx}">Quitar</button>
-          </td>
-        </tr>`;
+          </div>
+
+          <div class="cm-item-grid">
+            <div class="form-group">
+              <label>Colegio *</label>
+              <select class="cm-colegio" data-idx="${idx}">
+                <option value="">Seleccione...</option>
+                ${colegios
+                  .map(
+                    (c) =>
+                      `<option value="${c.id}" ${String(item.colegioId) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.nombre)}</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+
+            <div class="form-group" style="grid-column: span 2;">
+              <label>Proveedor *</label>
+              <select class="cm-proveedor" data-idx="${idx}">
+                <option value="">Seleccione proveedor...</option>
+                ${proveedores
+                  .map(
+                    (p) =>
+                      `<option value="${p.id}" ${String(item.proveedorId) === String(p.id) ? 'selected' : ''}>${escapeHtml(p.nombre)}</option>`
+                  )
+                  .join('')}
+              </select>
+              ${
+                missingProv
+                  ? `<div style="margin-top:0.35rem;">
+                      <button type="button" class="btn btn-outline btn-sm cm-create-prov-btn" data-idx="${idx}" style="color:var(--amber);border-color:var(--amber);">
+                        Este proveedor no existe${item.proveedorRaw ? ` (${escapeHtml(item.proveedorRaw)})` : ''}, ¿lo creamos?
+                      </button>
+                    </div>`
+                  : ''
+              }
+            </div>
+
+            <div class="form-group">
+              <label>N° Factura</label>
+              <input type="text" class="cm-factura" data-idx="${idx}" value="${escapeHtml(item.numeroFactura)}" placeholder="SIN FACTURA">
+            </div>
+
+            <div class="form-group">
+              <label>Fecha *</label>
+              <input type="date" class="cm-fecha" data-idx="${idx}" value="${escapeHtml(item.fecha)}">
+            </div>
+
+            <div class="form-group">
+              <label>Estado</label>
+              <select class="cm-estado" data-idx="${idx}">
+                <option value="pendiente" ${item.estado === 'pendiente' ? 'selected' : ''}>Pendiente</option>
+                <option value="completo" ${item.estado === 'completo' ? 'selected' : ''}>Completo</option>
+              </select>
+            </div>
+          </div>
+        </div>`;
       })
       .join('');
   }
@@ -362,10 +359,20 @@ export async function renderCargaMasiva(container, { navigate }) {
           <textarea id="bmCuerpo" rows="7" required>${escapeHtml(defaultBody)}</textarea>
         </div>
 
-        <label style="display:inline-flex;align-items:center;gap:0.45rem;font-weight:600;width:auto;">
-          <input id="bmMarcarCompleto" type="checkbox" style="width:auto;">
-          Marcar todos estos legajos como Completo al finalizar el envío
-        </label>
+        <div class="form-group">
+          <label>Marcar como Completo al finalizar (los desmarcados quedan Pendiente)</label>
+          <div style="display:flex;flex-direction:column;gap:0.4rem;padding:0.65rem 0.75rem;background:var(--surface-alt);border:1px solid var(--border);border-radius:8px;">
+            ${createdLegajos
+              .map(
+                (l) => `
+              <label style="display:inline-flex;align-items:center;gap:0.45rem;font-weight:500;width:auto;">
+                <input type="checkbox" class="bm-comp-chk" value="${l.id}" ${l.estado === 'completo' ? 'checked' : ''} style="width:auto;">
+                <span>Legajo #${l.id} — ${escapeHtml(l.proveedor_nombre)} (${escapeHtml(l.numero_factura || 'SIN FACTURA')})</span>
+              </label>`
+              )
+              .join('')}
+          </div>
+        </div>
 
         <div id="bmErrorBox" class="alert alert-error hidden"></div>
 
@@ -432,7 +439,9 @@ export async function renderCargaMasiva(container, { navigate }) {
             to,
             cc,
             cuerpo: body.querySelector('#bmCuerpo').value,
-            marcar_completo: body.querySelector('#bmMarcarCompleto').checked
+            completar_ids: Array.from(body.querySelectorAll('.bm-comp-chk:checked')).map((el) =>
+              Number(el.value)
+            )
           }
         });
         closeModal();
@@ -549,8 +558,8 @@ export async function renderCargaMasiva(container, { navigate }) {
     renderTable();
   });
 
-  const tbody = document.getElementById('cmTableBody');
-  tbody.addEventListener('change', (e) => {
+  const listContainer = document.getElementById('cmCardsList');
+  listContainer.addEventListener('change', (e) => {
     const idx = Number(e.target.dataset.idx);
     if (Number.isNaN(idx) || !items[idx]) return;
     if (e.target.classList.contains('cm-colegio')) items[idx].colegioId = e.target.value;
@@ -562,13 +571,13 @@ export async function renderCargaMasiva(container, { navigate }) {
     if (e.target.classList.contains('cm-estado')) items[idx].estado = e.target.value;
   });
 
-  tbody.addEventListener('input', (e) => {
+  listContainer.addEventListener('input', (e) => {
     const idx = Number(e.target.dataset.idx);
     if (Number.isNaN(idx) || !items[idx]) return;
     if (e.target.classList.contains('cm-factura')) items[idx].numeroFactura = e.target.value;
   });
 
-  tbody.addEventListener('click', (e) => {
+  listContainer.addEventListener('click', (e) => {
     const removeBtn = e.target.closest('.cm-remove-btn');
     if (removeBtn) {
       items.splice(Number(removeBtn.dataset.idx), 1);

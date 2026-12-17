@@ -595,6 +595,7 @@ async function cargaMasivaLegajos(req, res, next) {
             colegio_nombre: colInfo?.nombre || '',
             proveedor_nombre: provInfo?.nombre || '',
             numero_factura: item.numeroFactura,
+            estado: item.estado,
             archivo_consolidado_nombre: consolidatedFilename,
             consolidado_peso_bytes: optResult.optimizedBytes
           });

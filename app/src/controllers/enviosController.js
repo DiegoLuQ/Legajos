@@ -118,6 +118,12 @@ async function enviarCorreoLegajo(req, res, next) {
     const customAsunto = sanitizeMailSegment(req.body.asunto || '').slice(0, 240);
     const cuerpo = normalizeNull(req.body.cuerpo);
     const marcarCompleto = Boolean(req.body.marcar_completo);
+    const hasCompletarIds = Array.isArray(req.body.completar_ids);
+    const completarSet = new Set(
+      hasCompletarIds
+        ? req.body.completar_ids.map((v) => Number.parseInt(v, 10)).filter(Boolean)
+        : []
+    );
 
     if (toList.length === 0) {
       throw new AppError('Debe seleccionar o ingresar al menos un destinatario (Para).', 400);
@@ -364,6 +370,12 @@ async function enviarLoteLegajos(req, res, next) {
     const customAsunto = sanitizeMailSegment(req.body.asunto || '').slice(0, 240);
     const cuerpo = normalizeNull(req.body.cuerpo);
     const marcarCompleto = Boolean(req.body.marcar_completo);
+    const hasCompletarIds = Array.isArray(req.body.completar_ids);
+    const completarSet = new Set(
+      hasCompletarIds
+        ? req.body.completar_ids.map((v) => Number.parseInt(v, 10)).filter(Boolean)
+        : []
+    );
 
     if (legajoIds.length === 0) {
       throw new AppError('Debe seleccionar al menos un legajo para enviar.', 400);
@@ -510,7 +522,13 @@ async function enviarLoteLegajos(req, res, next) {
             );
           }
 
-          if (marcarCompleto) {
+          if (hasCompletarIds) {
+            const newEstado = completarSet.has(att.legajoId) ? 'completo' : 'pendiente';
+            await conn.execute('UPDATE legajos SET estado = ? WHERE id = ?', [
+              newEstado,
+              att.legajoId
+            ]);
+          } else if (marcarCompleto) {
             await conn.execute("UPDATE legajos SET estado = 'completo' WHERE id = ?", [
               att.legajoId
             ]);
