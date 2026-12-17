@@ -89,7 +89,15 @@ async function listLegajos(req, res, next) {
         p.nombre AS proveedor_nombre,
         p.rut AS proveedor_rut,
         u.nombre AS usuario_nombre,
-        (SELECT COUNT(*) FROM documentos d WHERE d.legajo_id = l.id) AS total_docs
+        (SELECT COUNT(*) FROM documentos d WHERE d.legajo_id = l.id) AS total_docs,
+        (SELECT COUNT(DISTINCT d.id)
+         FROM documentos d
+         INNER JOIN legajo_envio_documentos led ON led.documento_id = d.id
+         INNER JOIN legajo_envios le ON le.id = led.envio_id
+         WHERE d.legajo_id = l.id AND le.estado = 'enviado') AS docs_enviados,
+        (SELECT MAX(le.created_at)
+         FROM legajo_envios le
+         WHERE le.legajo_id = l.id AND le.estado = 'enviado') AS ultimo_envio_at
       FROM legajos l
       INNER JOIN colegios c ON c.id = l.colegio_id
       INNER JOIN proveedores p ON p.id = l.proveedor_id

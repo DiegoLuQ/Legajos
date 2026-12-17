@@ -92,6 +92,7 @@ export async function renderLegajos(container, { navigate, user }) {
             <th>N° Factura</th>
             <th>Estado</th>
             <th>Docs</th>
+            <th>Envío</th>
             <th>Digitado por</th>
             <th>Acciones</th>
           </tr>
@@ -99,7 +100,7 @@ export async function renderLegajos(container, { navigate, user }) {
         <tbody>
           ${
             rows.length === 0
-              ? '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);">No se encontraron legajos con esos filtros.</td></tr>'
+              ? '<tr><td colspan="10" style="text-align:center;color:var(--text-muted);">No se encontraron legajos con esos filtros.</td></tr>'
               : rows
                   .map(
                     (l) => `
@@ -118,6 +119,17 @@ export async function renderLegajos(container, { navigate, user }) {
                   }
                 </td>
                 <td>${l.total_docs}</td>
+                <td class="col-nowrap">
+                  ${
+                    Number(l.total_docs) === 0
+                      ? '<span class="badge badge-muted">Sin docs</span>'
+                      : Number(l.docs_enviados) === 0
+                        ? `<span class="badge badge-pendiente">0 / ${l.total_docs} Sin enviar</span>`
+                        : Number(l.docs_enviados) < Number(l.total_docs)
+                          ? `<span class="badge badge-info" title="Último envío: ${escapeHtml(l.ultimo_envio_at ? new Date(l.ultimo_envio_at).toLocaleString('es-CL') : '')}">${l.docs_enviados} / ${l.total_docs} enviados</span>`
+                          : `<span class="badge badge-completo" title="Último envío: ${escapeHtml(l.ultimo_envio_at ? new Date(l.ultimo_envio_at).toLocaleString('es-CL') : '')}">${l.docs_enviados} / ${l.total_docs} enviados</span>`
+                  }
+                </td>
                 <td>${escapeHtml(l.usuario_nombre)}</td>
                 <td class="actions-cell">
                   ${
